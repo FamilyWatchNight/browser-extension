@@ -49,7 +49,7 @@ This is a single-context repo; use the root `GLOSSARY.md` and `docs/adr/`. See `
 
 ## Architecture reference
 
-For tasks that depend on system design or component relationships, consult [ARCHITECTURE.md](./ARCHITECTURE.md). Treat it as a reference and verify relevant behavior against the current code; flag discrepancies before relying on it.
+When changing context ownership, communication paths, lifecycles, or persistent state, consult [ARCHITECTURE.md](./ARCHITECTURE.md). For detailed startup, message, and end-to-end flow walkthroughs, open [docs/architecture/extension-flows.md](./docs/architecture/extension-flows.md) when those details matter. Verify behavior against current code.
 
 ---
 
@@ -57,17 +57,11 @@ For tasks that depend on system design or component relationships, consult [ARCH
 
 This project uses structured documentation to prevent stale guidance and capture decisions. Agents should actively maintain these documents during their work.
 
-## Key Documents
-
-- **ARCHITECTURE.md**: "Living" documentation of system design, application architecture, and how testing infrastructure integrates with the main application
-- **DECISIONS.md**: Record of significant architectural and implementation decisions (created as-needed)
-- **AGENTS.md**: This file — agent workflow, conventions, testing patterns, and guidance
-
 ## Agent Approach to Documentation
 
-**At the start of work:**
+**When documentation is relevant:**
 
-- Check if ARCHITECTURE.md and DECISIONS.md are still aligned with the current request
+- For work that changes system design or established decisions, check the relevant architecture and decision documentation
 - If you notice a discrepancy between documented decisions and what you're asked to do, raise it via chat
 - The human may want to override the documented decision, update documentation, or clarify the request
 
