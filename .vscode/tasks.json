@@ -2,10 +2,18 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Normalize Changed Files",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "normalize"],
+      "problemMatcher": []
+    },
+    {
       "label": "build:debug",
       "type": "process",
       "command": "npm",
       "args": ["run", "build"],
+      "dependsOn": ["Normalize Changed Files"],
       "problemMatcher": []
     },
     {
@@ -20,6 +28,42 @@
         "${workspaceFolder}/scripts/launch-chrome-debug.ps1"
       ],
       "dependsOn": "build:debug",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "build"],
+      "dependsOn": ["Normalize Changed Files"],
+      "group": "build",
+      "problemMatcher": "$tsc"
+    },
+    {
+      "label": "Run UI Unit Tests",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "test:ui"],
+      "dependsOn": ["Normalize Changed Files"],
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run Browser Tests",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "test:browser"],
+      "dependsOn": ["Normalize Changed Files"],
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run All Unit Tests",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "test"],
+      "dependsOn": ["Normalize Changed Files"],
+      "group": "test",
       "problemMatcher": []
     }
   ]
