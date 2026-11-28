@@ -2,16 +2,12 @@
 
 The extension runs across isolated Chrome contexts. Those contexts communicate through Chrome messaging APIs and persistent storage; they do not share ordinary JavaScript memory.
 
-```text
-Web page + content script  <---- tab messages ---->  Popup
-          |                                          |
-          | runtime messages                        | named runtime port
-          v                                          v
-                    Service worker
-                         |
-                         | chrome.storage.sync
-                         v
-                 Shared extension settings
+```mermaid
+flowchart LR
+    page["Web page + content script"] <-->|"tab messages"| popup["Popup"]
+    page -->|"runtime messages"| worker["Service worker"]
+    popup <-->|"named runtime port"| worker
+    worker -->|"chrome.storage.sync"| settings["Shared extension settings"]
 ```
 
 ## Context ownership
