@@ -192,7 +192,7 @@ export function sanitizePlaybackManifest(
   }
 
   const mpdRoot = source.match(
-    /^(?:\s*<\?xml\b[^>]*\?>)?\s*(?:<!--[\s\S]*?-->\s*)*<((?:[\w.-]+:)?MPD)\b/i,
+    /^(?:\s*<\?xml\b[^>]*\?>)?\s*(?:<!--(?:[^-]|-(?!->))*-->\s*)*<((?:[\w.-]+:)?MPD)\b/i,
   );
   if (mpdRoot && new RegExp(`<\\/${mpdRoot[1]}\\s*>`, 'i').test(source)) {
     const text = sanitizeDashManifest(source);
@@ -205,9 +205,18 @@ export function sanitizePlaybackManifest(
   }
 }
 
+function stripXmlCommentsRepeatedly(value: string): string {
+  let previous: string;
+  let current = value;
+  do {
+    previous = current;
+    current = current.replace(/<!--[\s\S]*?-->/g, '');
+  } while (current !== previous);
+  return current;
+}
+
 function sanitizeDashManifest(source: string): string {
-  return source
-    .replace(/<!--[\s\S]*?-->/g, '')
+  return stripXmlCommentsRepeatedly(source)
     .replace(
       /<(?:[\w.-]+:)?ContentProtection\b[^>]*>[\s\S]*?<\/(?:[\w.-]+:)?ContentProtection\s*>/gi,
       '',
