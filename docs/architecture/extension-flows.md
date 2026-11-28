@@ -52,35 +52,55 @@ A port request is an application message over that connection, such as `REQUEST_
 
 ### Video discovery
 
-```text
-Popup opens
-  -> query active tab
-  -> send GET_VIDEO_ELEMENTS to its content script
-  -> content script scans and returns video snapshots
-  -> popup displays those snapshots
+```mermaid
+sequenceDiagram
+    participant Popup
+    participant Chrome as Chrome tabs API
+    participant Content as Content script
+    Popup->>Chrome: Query active tab
+    Chrome-->>Popup: Active tab ID
+    Popup->>Chrome: Send GET_VIDEO_ELEMENTS to active tab
+    Chrome->>Content: Deliver tab message
+    Content->>Content: Scan for videos
+    Content-->>Chrome: Video snapshots
+    Chrome-->>Popup: Return video snapshots
+    Popup->>Popup: Display snapshots
 ```
 
 An early failure or empty response can mean the content script is not ready yet, rather than that the page has no videos.
 
 ### Playback and metadata updates
 
-```text
-Video media event
-  -> content script creates a serializable snapshot
-  -> runtime message to service worker
-  -> worker updates runtime state
-  -> worker broadcasts state to connected popup ports
-  -> popup refreshes its displayed snapshots
+```mermaid
+sequenceDiagram
+    participant Video as Video element
+    participant Content as Content script
+    participant Worker as Service worker
+    participant Popup
+    Video-->>Content: Media event
+    Content->>Content: Create serializable snapshot
+    Content->>Worker: VIDEO_STATE_UPDATE
+    Worker->>Worker: Update runtime state
+    Worker-->>Popup: STATE_UPDATED over popup port
+    Popup->>Popup: Refresh displayed snapshots
 ```
 
 ### Interactive commands
 
-```text
-User selects a video in popup
-  -> popup sends a command to the active tab
-  -> content script resolves the video ID to its real DOM element
-  -> content script performs the media operation
-  -> popup requests fresh snapshots
+```mermaid
+sequenceDiagram
+    actor User
+    participant Popup
+    participant Chrome as Chrome tabs API
+    participant Content as Content script
+    User->>Popup: Select video and command
+    Popup->>Chrome: Send command to active tab
+    Chrome->>Content: Deliver tab message
+    Content->>Content: Resolve video ID and perform operation
+    Popup->>Chrome: Request fresh snapshots
+    Chrome->>Content: GET_VIDEO_ELEMENTS
+    Content-->>Chrome: Video snapshots
+    Chrome-->>Popup: Return video snapshots
 ```
 
 The video ID is an identifier; the actual element remains inside the content script's page context.
