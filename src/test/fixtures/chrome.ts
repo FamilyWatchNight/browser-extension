@@ -114,6 +114,10 @@ export function createChromeFixture() {
         addListener: vi.fn(),
         removeListener: vi.fn(),
       },
+      onUpdated: {
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      },
     },
     downloads: {
       download: vi.fn().mockResolvedValue(1),
