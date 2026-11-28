@@ -18,6 +18,50 @@ describe('popup video discovery', () => {
     vi.restoreAllMocks();
   });
 
+  it('offers Playback Trace before any video is discovered', async () => {
+    chromeFixture.chrome.tabs.sendMessage = vi.fn().mockResolvedValue([]);
+
+    render(<PopupApp />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('region', { name: 'Playback Trace' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start Playback Trace' })).toBeTruthy();
+    expect(screen.getByText(/Start before a video appears/)).toBeTruthy();
+  });
+
+  it('shows saved trace actions even when the trace belongs to another tab', async () => {
+    chromeFixture.chrome.tabs.sendMessage = vi.fn().mockResolvedValue([]);
+
+    render(<PopupApp />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      chromeFixture.portMessageListeners[0]({
+        type: 'PLAYBACK_TRACE_UPDATED',
+        state: {
+          traceId: 'saved-trace',
+          tabId: 42,
+          phase: 'completed',
+          startedAt: new Date().toISOString(),
+          endedAt: new Date().toISOString(),
+          elapsedMs: 1000,
+          eventCount: 3,
+          serializedBytes: 500,
+          bodyBytes: 0,
+          endReason: 'manual',
+        },
+      });
+    });
+
+    expect(screen.getByRole('button', { name: 'Export trace' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Delete saved trace' })).toBeTruthy();
+  });
+
   it('retries when the page initially has no videos', async () => {
     const video = {
       id: 'video-1',
@@ -42,6 +86,71 @@ describe('popup video discovery', () => {
 
     expect(chromeFixture.chrome.tabs.sendMessage).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Found 1 video(s)')).toBeTruthy();
+  });
+
+  it('shows and updates the content playhead above the video controls', async () => {
+    chromeFixture.chrome.tabs.sendMessage = vi.fn().mockResolvedValue([
+      {
+        id: 'movie',
+        src: 'movie.mp4',
+        title: 'Movie',
+        duration: 125,
+        currentTime: 10,
+        paused: false,
+        frameIndex: 0,
+        width: 1280,
+        height: 720,
+        isVisible: true,
+        hasSource: true,
+        readyState: 4,
+        playbackRate: 1,
+        seeking: false,
+      },
+    ]);
+
+    render(<PopupApp />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const timer = screen.getByRole('timer', { name: 'Content playback position' });
+    expect(timer.textContent).toBe('0:10.0 / 2:05');
+    expect(timer.compareDocumentPosition(screen.getByRole('button', { name: /▶ Play/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    expect(timer.textContent).toBe('0:11.0 / 2:05');
+  });
+
+  it('requests and downloads a local playback analysis report', async () => {
+    const report = '# Playback analysis report\n\nConfidence: medium';
+    chromeFixture.chrome.tabs.sendMessage = vi.fn().mockResolvedValue([]);
+    chromeFixture.chrome.runtime.sendMessage.mockResolvedValue({
+      success: true,
+      report,
+    });
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:analysis');
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    render(<PopupApp />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Export analysis' }));
+      await Promise.resolve();
+    });
+
+    expect(chromeFixture.chrome.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'EXPORT_PLAYBACK_ANALYSIS',
+      tabId: 1,
+    });
+    expect(createObjectUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'text/markdown;charset=utf-8' }),
+    );
+    expect(anchorClick).toHaveBeenCalledOnce();
   });
 
   it('does not replace active-tab videos with unscoped or other-tab state', async () => {

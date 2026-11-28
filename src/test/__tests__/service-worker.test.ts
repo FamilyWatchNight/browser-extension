@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { PlaybackTraceEvent } from '../../shared/messages';
 import { createChromeFixture } from '../fixtures/chrome';
 
 describe('service-worker message contracts', () => {
@@ -30,6 +31,7 @@ describe('service-worker message contracts', () => {
     chromeFixture.chrome.tabs.sendMessage = vi.fn((_tabId, _message, callback) => {
       callback(videos);
     });
+
     await import('../../entries/background/service-worker');
 
     const sendResponse = vi.fn();
@@ -48,6 +50,442 @@ describe('service-worker message contracts', () => {
       expect.any(Function),
     );
     expect(sendResponse).toHaveBeenCalledWith(videos);
+  });
+
+  it('exports a per-tab analysis using bounded, redacted playback evidence', async () => {
+    await import('../../entries/background/service-worker');
+
+    const video = {
+      id: 'private-element-id',
+      src: 'https://private.example/movie?token=secret',
+      title: 'Private title',
+      duration: 3600,
+      currentTime: 42,
+      paused: false,
+      frameIndex: 0,
+      width: 1280,
+      height: 720,
+      isVisible: true,
+      hasSource: true,
+      readyState: 4,
+      playbackRate: 1,
+      seeking: false,
+      buffering: false,
+    };
+    const updateResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'VIDEO_STATE_UPDATE', videos: [video] },
+      { tab: { id: 42 } },
+      updateResponse,
+    );
+
+    const exportResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'EXPORT_PLAYBACK_ANALYSIS', tabId: 42 },
+      {},
+      exportResponse,
+    );
+
+    expect(exportResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        report: expect.stringContaining('generic video behavior'),
+      }),
+    );
+    const report = exportResponse.mock.calls[0][0].report as string;
+    expect(report).toContain('0:42.0 / 1:00:00');
+    expect(report).not.toContain('private-element-id');
+    expect(report).not.toContain('Private title');
+    expect(report).not.toContain('private.example');
+    expect(report).not.toContain('secret');
+  });
+
+  it('captures and exports redacted metadata without reloading the tab', async () => {
+    await import('../../entries/background/service-worker');
+
+    const startResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'START_PLAYBACK_TRACE', tabId: 42 },
+      {},
+      startResponse,
+    );
+    await vi.waitFor(() =>
+      expect(startResponse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          state: expect.objectContaining({ phase: 'recording', tabId: 42 }),
+        }),
+      ),
+    );
+    expect(chromeFixture.chrome.tabs.reload).not.toHaveBeenCalled();
+    expect(chromeFixture.chrome.alarms.create).toHaveBeenCalledWith(
+      expect.stringMatching(/^playbackTrace:/),
+      expect.objectContaining({ when: expect.any(Number) }),
+    );
+
+    const onDebuggerEvent = chromeFixture.debuggerEventListeners[0];
+    onDebuggerEvent({ tabId: 42 }, 'Network.requestWillBeSent', {
+      requestId: 'request-1',
+      type: 'Fetch',
+      request: {
+        method: 'GET',
+        url: 'https://media.example/dash/7f1d9b61-4d25-4f17-a053-e710a76db19b/manifest.mpd?token=private',
+      },
+    });
+    onDebuggerEvent({ tabId: 42 }, 'Network.responseReceived', {
+      requestId: 'request-1',
+      type: 'Fetch',
+      response: {
+        status: 200,
+        mimeType: 'application/dash+xml',
+        url: 'https://media.example/dash/7f1d9b61-4d25-4f17-a053-e710a76db19b/manifest.mpd?token=private',
+      },
+    });
+    onDebuggerEvent({ tabId: 42 }, 'Network.loadingFinished', {
+      requestId: 'request-1',
+      encodedDataLength: 1024,
+    });
+    chromeFixture.messageListeners[0](
+      {
+        type: 'PLAYBACK_TRACE_CONTENT_EVENT',
+        event: {
+          name: 'page_click',
+          timestamp: new Date().toISOString(),
+          mediaTimes: [{ videoId: 'video-1', currentTime: 31.5 }],
+          interaction: {
+            type: 'click',
+            isTrusted: true,
+            targetTag: 'div',
+            targetRole: 'slider',
+            clientX: 220,
+            clientY: 30,
+            button: 0,
+          },
+        },
+      },
+      { tab: { id: 42 } },
+      vi.fn(),
+    );
+
+    const stopResponse = vi.fn();
+    chromeFixture.messageListeners[0]({ type: 'STOP_PLAYBACK_TRACE', tabId: 42 }, {}, stopResponse);
+    await vi.waitFor(() =>
+      expect(stopResponse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          state: expect.objectContaining({ phase: 'completed', endReason: 'manual' }),
+        }),
+      ),
+    );
+
+    const exportResponse = vi.fn();
+    chromeFixture.messageListeners[0]({ type: 'EXPORT_PLAYBACK_TRACE' }, {}, exportResponse);
+    await vi.waitFor(() => expect(exportResponse).toHaveBeenCalled());
+    const exported = exportResponse.mock.calls[0][0];
+    expect(exported.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'request',
+          url: 'https://media.example/dash/<redacted>/manifest.mpd',
+        }),
+        expect.objectContaining({
+          name: 'response',
+          status: 200,
+          mimeType: 'application/dash+xml',
+        }),
+        expect.objectContaining({
+          category: 'interaction',
+          name: 'page_click',
+          mediaTimes: [{ videoId: 'video-1', currentTime: 31.5 }],
+        }),
+      ]),
+    );
+    expect(JSON.stringify(exported)).not.toContain('private');
+    expect(Object.keys(chromeFixture.localStorage)).toContain('playbackTraceMeta');
+  });
+
+  it('returns the existing trace state when a new trace is rejected', async () => {
+    await import('../../entries/background/service-worker');
+
+    const startResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'START_PLAYBACK_TRACE', tabId: 42 },
+      {},
+      startResponse,
+    );
+    await vi.waitFor(() => expect(startResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        state: expect.objectContaining({ phase: 'recording', tabId: 42 }),
+      }),
+    ));
+
+    const stopResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'STOP_PLAYBACK_TRACE', tabId: 42 },
+      {},
+      stopResponse,
+    );
+    await vi.waitFor(() =>
+      expect(stopResponse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          state: expect.objectContaining({ phase: 'completed', tabId: 42 }),
+        }),
+      ),
+    );
+
+    const retryResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'START_PLAYBACK_TRACE', tabId: 1 },
+      {},
+      retryResponse,
+    );
+    await vi.waitFor(() =>
+      expect(retryResponse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: false,
+          state: expect.objectContaining({ phase: 'completed', tabId: 42 }),
+          error: expect.stringContaining('A saved playback trace already exists'),
+        }),
+      ),
+    );
+  });
+
+  it('captures only validated, sanitized manifest bodies within the trace', async () => {
+    vi.spyOn(chromeFixture.chrome.debugger, 'sendCommand').mockImplementation(
+      (_debuggee, method) =>
+        method === 'Network.getResponseBody'
+          ? Promise.resolve({
+              body: '<MPD mediaPresentationDuration="PT90S"><BaseURL>https://cdn.example/ad?token=private</BaseURL><Period id="ad" duration="PT15S"/></MPD>',
+              base64Encoded: false,
+            })
+          : Promise.resolve(undefined),
+    );
+    await import('../../entries/background/service-worker');
+
+    const startResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'START_PLAYBACK_TRACE', tabId: 42 },
+      {},
+      startResponse,
+    );
+    await vi.waitFor(() => expect(startResponse).toHaveBeenCalled());
+
+    const onDebuggerEvent = chromeFixture.debuggerEventListeners[0];
+    onDebuggerEvent({ tabId: 42 }, 'Network.requestWillBeSent', {
+      requestId: 'manifest-1',
+      type: 'Fetch',
+      request: {
+        method: 'GET',
+        url: 'https://ads.example/dash/interstitial/manifest.mpd?token=private',
+      },
+    });
+    onDebuggerEvent({ tabId: 42 }, 'Network.responseReceived', {
+      requestId: 'manifest-1',
+      type: 'Fetch',
+      response: {
+        status: 200,
+        mimeType: 'application/dash+xml',
+        url: 'https://ads.example/dash/interstitial/manifest.mpd?token=private',
+      },
+    });
+    onDebuggerEvent({ tabId: 42 }, 'Network.loadingFinished', {
+      requestId: 'manifest-1',
+      encodedDataLength: 200,
+    });
+    await vi.waitFor(() =>
+      expect(chromeFixture.chrome.debugger.sendCommand).toHaveBeenCalledWith(
+        { tabId: 42 },
+        'Network.getResponseBody',
+        { requestId: 'manifest-1' },
+      ),
+    );
+
+    const stopResponse = vi.fn();
+    chromeFixture.messageListeners[0]({ type: 'STOP_PLAYBACK_TRACE', tabId: 42 }, {}, stopResponse);
+    await vi.waitFor(() =>
+      expect(stopResponse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          state: expect.objectContaining({ phase: 'completed' }),
+        }),
+      ),
+    );
+    const exportResponse = vi.fn();
+    chromeFixture.messageListeners[0]({ type: 'EXPORT_PLAYBACK_TRACE' }, {}, exportResponse);
+    await vi.waitFor(() => expect(exportResponse).toHaveBeenCalled());
+
+    const exported = exportResponse.mock.calls[0][0];
+    expect(exported.state.bodyBytes).toBeGreaterThan(0);
+    expect(exported.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          category: 'network',
+          name: 'manifest_captured',
+          manifestFormat: 'dash-mpd',
+          manifestText: expect.stringContaining('mediaPresentationDuration="PT90S"'),
+        }),
+      ]),
+    );
+    expect(JSON.stringify(exported)).not.toContain('private');
+    expect(JSON.stringify(exported)).not.toContain('https://cdn.example');
+  });
+
+  it('captures safe summaries for YouTube watch and ad-break JSON responses only', async () => {
+    const responseBodies: Record<string, string> = {
+      'watch-1': JSON.stringify({
+        playerAds: { adBreaks: [{ startTime: 300, duration: 28, isSkippable: true }] },
+        signedMediaUrl: 'https://media.example/video?signature=private',
+      }),
+      'ad-break-1': JSON.stringify({
+        adBreaks: [{ startTime: 900, duration: 30, adType: 'midroll', adId: 'private-id' }],
+      }),
+    };
+    let responseBodyIndex = 0;
+    vi.spyOn(chromeFixture.chrome.debugger, 'sendCommand').mockImplementation(
+      (_debuggee, method) =>
+        method === 'Network.getResponseBody'
+          ? Promise.resolve({
+              body: Object.values(responseBodies)[responseBodyIndex++],
+              base64Encoded: false,
+            })
+          : Promise.resolve(undefined),
+    );
+    await import('../../entries/background/service-worker');
+
+    const startResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'START_PLAYBACK_TRACE', tabId: 42 },
+      {},
+      startResponse,
+    );
+    await vi.waitFor(() => expect(startResponse).toHaveBeenCalled());
+
+    const onDebuggerEvent = chromeFixture.debuggerEventListeners[0];
+    const responses = [
+      {
+        requestId: 'watch-1',
+        path: '/youtubei/v1/get_watch',
+      },
+      {
+        requestId: 'ad-break-1',
+        path: '/youtubei/v1/player/ad_break',
+      },
+    ];
+    for (const { requestId, path } of responses) {
+      const url = `https://www.youtube.com${path}?token=private`;
+      onDebuggerEvent({ tabId: 42 }, 'Network.requestWillBeSent', {
+        requestId,
+        type: 'Fetch',
+        request: { method: 'POST', url },
+      });
+      onDebuggerEvent({ tabId: 42 }, 'Network.responseReceived', {
+        requestId,
+        type: 'Fetch',
+        response: {
+          status: 200,
+          mimeType: 'application/json',
+          url,
+          headers: { 'content-length': '256' },
+        },
+      });
+      onDebuggerEvent({ tabId: 42 }, 'Network.loadingFinished', {
+        requestId,
+        encodedDataLength: 256,
+      });
+    }
+
+    const unrelatedResponse = 'https://www.youtube.com/youtubei/v1/player/other';
+    onDebuggerEvent({ tabId: 42 }, 'Network.requestWillBeSent', {
+      requestId: 'other-1',
+      type: 'Fetch',
+      request: { method: 'POST', url: unrelatedResponse },
+    });
+    onDebuggerEvent({ tabId: 42 }, 'Network.responseReceived', {
+      requestId: 'other-1',
+      type: 'Fetch',
+      response: {
+        status: 200,
+        mimeType: 'application/json',
+        url: unrelatedResponse,
+      },
+    });
+    onDebuggerEvent({ tabId: 42 }, 'Network.loadingFinished', {
+      requestId: 'other-1',
+      encodedDataLength: 256,
+    });
+
+    const stopResponse = vi.fn();
+    chromeFixture.messageListeners[0]({ type: 'STOP_PLAYBACK_TRACE', tabId: 42 }, {}, stopResponse);
+    await vi.waitFor(() =>
+      expect(stopResponse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          success: true,
+          state: expect.objectContaining({ phase: 'completed' }),
+        }),
+      ),
+    );
+    const exportResponse = vi.fn();
+    chromeFixture.messageListeners[0]({ type: 'EXPORT_PLAYBACK_TRACE' }, {}, exportResponse);
+    await vi.waitFor(() => expect(exportResponse).toHaveBeenCalled());
+
+    const exported = exportResponse.mock.calls[0][0];
+    const summaries = exported.events.filter(
+      (event: PlaybackTraceEvent) => event.name === 'youtube_ad_response_summary',
+    );
+    expect(summaries).toHaveLength(2);
+    expect(summaries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          detail: 'get_watch',
+          responseSummary: expect.arrayContaining([
+            { path: 'playerAds.adBreaks[0].startTime', value: 300 },
+            { path: 'playerAds.adBreaks[0].duration', value: 28 },
+          ]),
+        }),
+        expect.objectContaining({
+          detail: 'ad_break',
+          responseSummary: expect.arrayContaining([
+            { path: 'adBreaks[0].startTime', value: 900 },
+            { path: 'adBreaks[0].duration', value: 30 },
+          ]),
+        }),
+      ]),
+    );
+    expect(JSON.stringify(exported)).not.toContain('private');
+    expect(JSON.stringify(exported)).not.toContain('media.example');
+    expect(
+      vi
+        .mocked(chromeFixture.chrome.debugger.sendCommand)
+        .mock.calls.filter(([, method]) => method === 'Network.getResponseBody'),
+    ).toHaveLength(2);
+  });
+
+  it('finalizes from the 150-minute alarm using the limit-ended status', async () => {
+    await import('../../entries/background/service-worker');
+
+    const startResponse = vi.fn();
+    chromeFixture.messageListeners[0](
+      { type: 'START_PLAYBACK_TRACE', tabId: 42 },
+      {},
+      startResponse,
+    );
+    await vi.waitFor(() => expect(startResponse).toHaveBeenCalled());
+    const traceId = startResponse.mock.calls[0][0].state.traceId;
+
+    chromeFixture.alarmListeners[0]({ name: `playbackTrace:${traceId}` });
+
+    await vi.waitFor(() => {
+      expect(chromeFixture.localStorage.playbackTraceMeta).toEqual(
+        expect.objectContaining({
+          phase: 'limit-ended',
+          endReason: 'duration-limit',
+        }),
+      );
+    });
+
+    expect(chromeFixture.chrome.alarms.clear).toHaveBeenCalledWith(`playbackTrace:${traceId}`);
   });
 
   it('stores video updates and broadcasts them to popup ports', async () => {
@@ -303,9 +741,7 @@ describe('service-worker message contracts', () => {
       },
     };
     chromeFixture.chrome.tabs.sendMessage = vi.fn((_tabId, message, callback) => {
-      callback(
-        message.type === 'DISCOVER_CAPTION_SOURCES' ? discovery : retrieval,
-      );
+      callback(message.type === 'DISCOVER_CAPTION_SOURCES' ? discovery : retrieval);
     });
 
     await import('../../entries/background/service-worker');
@@ -478,10 +914,7 @@ describe('service-worker message contracts', () => {
                 expect.objectContaining({
                   id: candidateWithoutUrl.id,
                   url: candidateWithUrl.url,
-                  evidence: [
-                    candidateWithoutUrl.evidence[0],
-                    candidateWithUrl.evidence[0],
-                  ],
+                  evidence: [candidateWithoutUrl.evidence[0], candidateWithUrl.evidence[0]],
                 }),
               ],
             }),

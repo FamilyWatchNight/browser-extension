@@ -11,13 +11,20 @@ export type ContentScriptMessage =
   | { type: 'CAPTURE_SCREENSHOT'; videoId: string }
   | { type: 'START_AUDIO_CAPTURE'; videoId: string }
   | { type: 'STOP_AUDIO_CAPTURE' }
-  | { type: 'VIDEO_STATE_UPDATE'; videos: VideoElement[] };
+  | { type: 'VIDEO_STATE_UPDATE'; videos: VideoElement[] }
+  | { type: 'SET_PLAYBACK_TRACE_CONTENT'; active: boolean };
 
 // Message types sent from popup/options to background
 export type PopupMessage =
   | { type: 'UPDATE_SETTINGS'; settings: ExtensionSettings }
   | { type: 'REQUEST_STATE' }
   | { type: 'REQUEST_CAPTION_STATE'; tabId: number }
+  | { type: 'GET_PLAYBACK_TRACE_STATE'; tabId: number }
+  | { type: 'START_PLAYBACK_TRACE'; tabId: number }
+  | { type: 'STOP_PLAYBACK_TRACE'; tabId: number }
+  | { type: 'DELETE_PLAYBACK_TRACE' }
+  | { type: 'EXPORT_PLAYBACK_TRACE' }
+  | { type: 'EXPORT_PLAYBACK_ANALYSIS'; tabId: number }
   | { type: 'DISCOVER_CAPTION_SOURCES'; tabId: number }
   | {
       type: 'SET_CAPTION_CDP_MONITORING';
@@ -26,13 +33,105 @@ export type PopupMessage =
     }
   | { type: 'RETRIEVE_CAPTION_SOURCE'; tabId: number; candidateId: string }
   | { type: 'START_TAB_AUDIO_CAPTURE'; tabId: number }
-  | { type: 'STOP_TAB_AUDIO_CAPTURE' };
+  | { type: 'STOP_TAB_AUDIO_CAPTURE' }
+  | { type: 'PLAYBACK_TRACE_CONTENT_READY' }
+  | { type: 'PLAYBACK_TRACE_CONTENT_EVENT'; event: PlaybackTraceContentEvent };
 
 // Message types sent from background to popup/content script
 export type BackgroundMessage =
-  | { type: 'STATE_UPDATED'; state: ExtensionState; tabId?: number }
+  | {
+      type: 'STATE_UPDATED';
+      state: ExtensionState;
+      tabId?: number;
+      contentPlayhead?: ContentPlayheadState;
+    }
   | { type: 'CAPTION_STATE_UPDATED'; state: CaptionCaptureState }
+  | { type: 'PLAYBACK_TRACE_UPDATED'; state: PlaybackTraceState }
   | { type: 'SETTINGS_CHANGED'; settings: ExtensionSettings };
+
+export type PlaybackTracePhase = 'recording' | 'completed' | 'limit-ended' | 'failed';
+
+export type PlaybackTraceEndReason =
+  'manual' | 'duration-limit' | 'event-limit' | 'size-limit' | 'debugger-detached' | 'error';
+
+export interface PlaybackTraceEvent {
+  sequence: number;
+  timestamp: string;
+  elapsedMs: number;
+  category: 'trace' | 'network' | 'playback' | 'interaction' | 'user';
+  name: string;
+  url?: string;
+  method?: string;
+  resourceType?: string;
+  status?: number;
+  mimeType?: string;
+  encodedDataLength?: number;
+  manifestFormat?: 'dash-mpd' | 'hls';
+  manifestText?: string;
+  responseSummary?: Array<{
+    path: string;
+    value: number | boolean | string;
+  }>;
+  summaryTruncated?: boolean;
+  mediaTime?: number;
+  previousMediaTime?: number;
+  mediaTimes?: Array<{ videoId: string; currentTime: number }>;
+  interaction?: {
+    type: 'click';
+    isTrusted: boolean;
+    targetTag: string;
+    targetRole?: string;
+    clientX: number;
+    clientY: number;
+    button: number;
+  };
+  duration?: number;
+  paused?: boolean;
+  repeatCount?: number;
+  lastRepeatedAt?: string;
+  detail?: string;
+}
+
+export interface PlaybackTraceState {
+  traceId: string;
+  tabId: number;
+  phase: PlaybackTracePhase;
+  startedAt: string;
+  endedAt?: string;
+  elapsedMs: number;
+  eventCount: number;
+  serializedBytes: number;
+  bodyBytes: number;
+  warning?: string;
+  endReason?: PlaybackTraceEndReason;
+  error?: string;
+}
+
+export interface PlaybackTraceContentEvent {
+  name: string;
+  timestamp: string;
+  videoId?: string;
+  mediaTime?: number;
+  previousMediaTime?: number;
+  mediaTimes?: Array<{ videoId: string; currentTime: number }>;
+  interaction?: PlaybackTraceEvent['interaction'];
+  duration?: number;
+  paused?: boolean;
+  detail?: string;
+}
+
+export interface PlaybackTraceResponse {
+  success: boolean;
+  state?: PlaybackTraceState;
+  events?: PlaybackTraceEvent[];
+  error?: string;
+}
+
+export interface PlaybackAnalysisExportResponse {
+  success: boolean;
+  report?: string;
+  error?: string;
+}
 
 // Types for video elements detected
 export interface VideoElement {
@@ -48,12 +147,28 @@ export interface VideoElement {
   isVisible: boolean; // Whether the element is rendered and visible
   hasSource: boolean; // Whether the element has a media source
   readyState: number; // HTMLMediaElement ready state
+  playbackRate?: number;
+  seeking?: boolean;
+  buffering?: boolean;
 }
 
 export interface VideoPlaybackUpdate {
   currentTime: number;
   paused: boolean;
   duration: number;
+  playbackRate?: number;
+}
+
+export interface ContentPlayheadState {
+  videoId: string;
+  currentTime: number;
+  duration: number;
+  observedDuration: number;
+  observedAtMs: number;
+  playing: boolean;
+  playbackRate: number;
+  suspended: boolean;
+  confidence: 'medium' | 'high';
 }
 
 export interface ActionResponse {
